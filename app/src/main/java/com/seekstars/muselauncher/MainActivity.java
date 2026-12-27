@@ -424,6 +424,16 @@ public class MainActivity extends AppCompatActivity {
 
     /** 每个账号一个独立 WebView（Profile 只能在 WebView 初始化前设置一次）；按设备内存动态设定常驻上限 */
     private LruAccountRegistry<WebView> webViews = new LruAccountRegistry<>(3);
+    // [heji 安全补丁] 插件入口总开关：关闭后市场/导入/启动全部不可达（代码保留）。
+    private static final boolean PLUGINS_ENABLED = false;
+    // [heji 安全补丁] 各账号 WebView 当前主框架 URL（UI 线程更新，桥线程只读），供 JS 桥来源校验。
+    private final ConcurrentHashMap<Long, String> accountPageUrls = new ConcurrentHashMap<>();
+
+    /** [heji 安全补丁] JS 桥来源校验：仅当账号 WebView 主框架在 muse.ai（及子域）时放行。 */
+    private boolean isBridgeCallAllowed(long accountId) {
+        String url = accountPageUrls.get(accountId);
+        return url != null && MuseUrlHelper.isMusePage(url);
+    }
     private final SparseArray<Boolean> webLoaded = new SparseArray<>();
     /** 主框架加载出错标记（错误遮罩依据），重试成功后清除 */
     private final SparseArray<Boolean> webErrored = new SparseArray<>();
@@ -1069,7 +1079,7 @@ public class MainActivity extends AppCompatActivity {
             Log.i("MusePlugin", "debug uninstall id=" + targetId + " ok=" + ok);
             refreshDrawerPluginsEntry();
         }
-        if (cmd.installPluginZip != null && !cmd.installPluginZip.trim().isEmpty()) {
+        if (PLUGINS_ENABLED && cmd.installPluginZip != null && !cmd.installPluginZip.trim().isEmpty()) {
             final File zipFile = new File(cmd.installPluginZip.trim());
             final String launchAfter = cmd.launchPlugin;
             downloadExecutor.execute(() -> {
@@ -1510,6 +1520,10 @@ public class MainActivity extends AppCompatActivity {
             }
         }
         if (gsBtnPlugins != null) {
+            if (!PLUGINS_ENABLED) { // [heji 安全补丁] 插件入口关闭
+                gsBtnPlugins.setVisibility(View.GONE);
+                if (gsPluginsSub != null) gsPluginsSub.setVisibility(View.GONE);
+            }
             gsBtnPlugins.setOnClickListener(v -> {
                 dialog.dismiss();
                 showPluginManagerDialog();
@@ -2409,6 +2423,7 @@ public class MainActivity extends AppCompatActivity {
         wv.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                if (url != null) accountPageUrls.put(a.id, url);
                 if (webErrored.get((int) a.id, false)) {
                     // 新一次加载开始：清错误标记，失败会由 onReceivedError 重新置位
                     webErrored.put((int) a.id, false);
@@ -2425,6 +2440,7 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
                 super.doUpdateVisitedHistory(view, url, isReload);
+                if (url != null) accountPageUrls.put(a.id, url);
                 onWebViewPoolUrlChanged(a.id, url);
                 if (a.id == store.getCurrentId()) {
                     updateBackToMuseButton();
@@ -2433,6 +2449,7 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                if (url != null) accountPageUrls.put(a.id, url);
                 webLoaded.put((int) a.id, true);
                 Long st = loadStartAt.get((int) a.id);
                 if (st != null) {
@@ -2582,6 +2599,14 @@ public class MainActivity extends AppCompatActivity {
             @Override
             public void onReceivedHttpAuthRequest(WebView view, HttpAuthHandler handler,
                                                   String host, String realm) {
+                // [heji 安全补丁] 本地转发层 407：应答随机口令（WebView 忽略代理 URL 中的 userinfo 时走这里）
+                if ("127.0.0.1".equals(host)) {
+                    String[] local = ProxyHelper.getLocalRelayCredentials();
+                    if (local != null) {
+                        handler.proceed(local[0], local[1]);
+                        return;
+                    }
+                }
                 // 代理 407 挑战兜底：本地转发层未启用时用账号代理中的账密应答
                 Account latest = store != null ? store.findById(a.id) : a;
                 String[] creds = ProxyHelper.parseCredentials(latest != null ? latest.proxy : a.proxy);
@@ -2596,6 +2621,18 @@ public class MainActivity extends AppCompatActivity {
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri u = request != null ? request.getUrl() : null;
                 if (u == null) return false;
+                // [heji 安全补丁] 主框架外链改走系统浏览器，不在带 JS 桥的账号 WebView 内打开；
+                // 仅 muse.ai 与登录跳转的 meta.ai 在应用内加载。子框架（空间 iframe 等）不受影响。
+                String scheme = u.getScheme();
+                if (request.isForMainFrame()
+                        && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                        && !MuseUrlHelper.isAllowedMainFramePage(u.toString())) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, u));
+                    } catch (Exception ignored) {
+                    }
+                    return true;
+                }
                 // 放行 http/https 以及 about/blob/data/javascript（空间 iframe 与前端路由依赖）
                 if (MuseUrlHelper.isWebViewInternalScheme(u.getScheme())) return false;
                 if (!request.isForMainFrame()) return true;
@@ -2673,7 +2710,7 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        wv.addJavascriptInterface(new MuseDownloadBridge(), "MuseDownload");
+        wv.addJavascriptInterface(new MuseDownloadBridge(a.id), "MuseDownload");
         wv.addJavascriptInterface(new MuseTaskBridge(a.id), "MuseTask");
         wv.addJavascriptInterface(new MuseNotifyBridge(a.id), "MuseNotify");
         wv.addJavascriptInterface(new MusePoolBridge(a.id), "MusePool");
@@ -2753,9 +2790,12 @@ public class MainActivity extends AppCompatActivity {
             routed[0] = true;
             mainHandler.removeCallbacks(cleanup);
             child.stopLoading();
-            if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
+            if (("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                    && MuseUrlHelper.isAllowedMainFramePage(urlStr)) {
                 parentView.loadUrl(urlStr);
-            } else if (!MuseUrlHelper.isWebViewInternalScheme(scheme)) {
+            } else if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)
+                    || !MuseUrlHelper.isWebViewInternalScheme(scheme)) {
+                // [heji 安全补丁] window.open 的外链同样改走系统浏览器。
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW, uri));
                 } catch (Exception ignored) {
@@ -3904,10 +3944,8 @@ public class MainActivity extends AppCompatActivity {
                 if (store.findById(accountId) == null) return;
                 WebView wv = webViews.snapshot().get(accountId);
                 if (wv == null) return;
-                String currentUrl = wv.getUrl();
-                if (currentUrl != null && !currentUrl.isEmpty() && !MuseUrlHelper.isMusePage(currentUrl)) {
-                    return;
-                }
+                // [heji 安全补丁] 来源校验收紧：URL 为空/非 muse.ai 一律拒绝。
+                if (!isBridgeCallAllowed(accountId)) return;
                 boolean changed = taskBoard.reportEvent(
                         accountId,
                         ev.type,
@@ -3947,24 +3985,29 @@ public class MainActivity extends AppCompatActivity {
                 if (store.findById(accountId) == null) return;
                 WebView wv = webViews.snapshot().get(accountId);
                 if (wv == null) return;
-                String currentUrl = wv.getUrl();
-                if (currentUrl != null && !currentUrl.isEmpty() && !MuseUrlHelper.isMusePage(currentUrl)) {
-                    return;
-                }
+                if (!isBridgeCallAllowed(accountId)) return;
                 handleNotifyProbeEvent(accountId, ev);
             });
         }
     }
 
     private final class MuseDownloadBridge {
+        private final long accountId;
+
+        MuseDownloadBridge(long accountId) {
+            this.accountId = accountId;
+        }
+
         @JavascriptInterface
         public boolean isCancelled(String token) {
+            if (!isBridgeCallAllowed(accountId)) return true;
             WebDownloadSession session = activeWebDownloads.get(token);
             return session == null || session.cancelled;
         }
 
         @JavascriptInterface
         public void onBegin(String token, String contentType, String contentDisposition, long length) {
+            if (!isBridgeCallAllowed(accountId)) return;
             WebDownloadSession session = activeWebDownloads.get(token);
             if (session == null || session.cancelled) return;
             session.totalBytes = Math.max(0L, length);
@@ -3997,6 +4040,7 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void onChunk(String token, String base64Chunk) {
+            if (!isBridgeCallAllowed(accountId)) return;
             WebDownloadSession session = activeWebDownloads.get(token);
             if (session == null || session.cancelled || base64Chunk == null) return;
             downloadExecutor.execute(() -> {
@@ -4024,6 +4068,7 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void onEnd(String token) {
+            if (!isBridgeCallAllowed(accountId)) return;
             WebDownloadSession session = activeWebDownloads.remove(token);
             if (session == null || session.cancelled) return;
             downloadExecutor.execute(() -> {
@@ -4056,6 +4101,7 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void onFetchFailed(String token, String reason) {
+            if (!isBridgeCallAllowed(accountId)) return;
             WebDownloadSession session = activeWebDownloads.get(token);
             if (session == null || session.cancelled) {
                 activeWebDownloads.remove(token);
@@ -6571,6 +6617,10 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void refreshDrawerPluginsEntry() {
+        if (!PLUGINS_ENABLED) { // [heji 安全补丁] 插件入口关闭
+            if (btnDrawerPlugins != null) btnDrawerPlugins.setVisibility(View.GONE);
+            return;
+        }
         if (btnDrawerPlugins == null || pluginManager == null) return;
         List<PluginManager.InstalledPlugin> list = pluginManager.listInstalled();
         if (list.isEmpty()) {
@@ -6708,6 +6758,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void showPluginManagerDialog() {
+        if (!PLUGINS_ENABLED) return; // [heji 安全补丁] 插件入口关闭
         if (isFinishing() || isDestroyed() || pluginManager == null) return;
         if (pluginManagerDialog != null && pluginManagerDialog.isShowing()) {
             try { pluginManagerDialog.dismiss(); } catch (Exception ignored) {}
@@ -7334,6 +7385,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void onPluginZipUriPicked(Uri uri) {
+        if (!PLUGINS_ENABLED) return; // [heji 安全补丁] 插件入口关闭
         if (uri == null || pluginManager == null) return;
         downloadExecutor.execute(() -> {
             try (InputStream in = getContentResolver().openInputStream(uri)) {
@@ -7478,6 +7530,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void launchPlugin(String pluginId) {
+        if (!PLUGINS_ENABLED) return; // [heji 安全补丁] 插件入口关闭
         if (pluginManager == null || pluginOverlay == null || pluginWebContainer == null) return;
         PluginManager.InstalledPlugin plugin = pluginManager.getInstalled(pluginId);
         if (plugin == null) {
@@ -8155,6 +8208,7 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void onFuelEvent(String rawJson) {
+            if (!isBridgeCallAllowed(accountId)) return;
             if (rawJson == null || rawJson.isEmpty()) return;
             runOnUiThread(() -> {
                 try {
@@ -10633,6 +10687,7 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void onPoolEvent(String json) {
+            if (!isBridgeCallAllowed(accountId)) return;
             if (json == null || json.isEmpty()) return;
             MergedPoolBridgeHelper.ParsedPoolEvent ev = MergedPoolBridgeHelper.parsePoolEvent(json);
             if (ev == null) return;
@@ -10641,6 +10696,7 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void onMediaBegin(String token, String kind, String fileName, String mimeType) {
+            if (!isBridgeCallAllowed(accountId)) return;
             if (token == null || token.isEmpty()) return;
             StreamedHandoffSession s = activeMediaStreams.get(token);
             if (s != null) s.beginFile(kind, fileName, mimeType);
@@ -10648,6 +10704,7 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void onMediaChunk(String token, String base64Chunk) {
+            if (!isBridgeCallAllowed(accountId)) return;
             if (token == null || token.isEmpty()) return;
             StreamedHandoffSession s = activeMediaStreams.get(token);
             if (s != null) s.appendChunk(base64Chunk);
@@ -10655,6 +10712,7 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void onMediaEnd(String token, boolean ok) {
+            if (!isBridgeCallAllowed(accountId)) return;
             if (token == null || token.isEmpty()) return;
             StreamedHandoffSession s = activeMediaStreams.get(token);
             if (s != null) s.closeCurrentStream(ok);
@@ -10662,6 +10720,7 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void onHandoffStreamConsumed(String token) {
+            if (!isBridgeCallAllowed(accountId)) return;
             if (token == null || token.isEmpty()) return;
             List<File> consumed = pendingHandoffDownloads.remove(token);
             if (consumed != null && !consumed.isEmpty()) {
@@ -10679,18 +10738,21 @@ public class MainActivity extends AppCompatActivity {
 
         @JavascriptInterface
         public void onHandoffRevealReady(String revealToken) {
+            if (!isBridgeCallAllowed(accountId)) return;
             if (revealToken == null || revealToken.isEmpty()) return;
             mainHandler.post(() -> runPendingReveal(revealToken));
         }
 
         @JavascriptInterface
         public void onProfileSync(String json) {
+            if (!isBridgeCallAllowed(accountId)) return;
             if (json == null || json.isEmpty()) return;
             mainHandler.post(() -> handleProfileSyncResult(accountId, json));
         }
 
         @JavascriptInterface
         public void onStandaloneQuota(String json) {
+            if (!isBridgeCallAllowed(accountId)) return;
             if (json == null || json.isEmpty()) return;
             mainHandler.post(() -> handleStandaloneQuotaResult(accountId, json));
         }

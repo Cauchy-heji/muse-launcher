@@ -104,7 +104,8 @@ public class ProxyHelper {
             lastAppliedAccountId = accountId;
             Log.i("MuseProxy", "apply id=" + accountId
                     + " proxy=" + sanitizeForLog(target)
-                    + (relayReady ? " via=" + effectiveProxy : " [direct-rule]")
+                    // [heji 安全补丁] effectiveProxy 含本地口令，日志只记端口不记完整 URL。
+                    + (relayReady ? " via=127.0.0.1:" + RELAY.getPort() : " [direct-rule]")
                     + (force ? " [force]" : ""));
 
             if (!needReapplyController) {
@@ -157,6 +158,14 @@ public class ProxyHelper {
         lastEffectiveProxy = null;
         lastApplied = null;
         lastAppliedAccountId = -1L;
+    }
+
+    /** [heji 安全补丁] 本地代理口令（供 WebView 407 应答）；转发层未运行时返回 null。 */
+    public static String[] getLocalRelayCredentials() {
+        if (!RELAY.isRunning()) return null;
+        String token = RELAY.getLocalAuthToken();
+        if (token == null || token.isEmpty()) return null;
+        return new String[]{LocalProxyRelay.LOCAL_AUTH_USER, token};
     }
 
     /** 解析代理 URL 中的 [user, pass]，无凭证返回 null（供 WebView 407 兜底使用）。 */

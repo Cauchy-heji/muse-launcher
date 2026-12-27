@@ -10,8 +10,8 @@ android {
         applicationId "com.seekstars.muselauncher"
         minSdk 29
         targetSdk 34
-        versionCode 14
-        versionName "1.8.0-rc.1"
+        versionCode 15
+        versionName "1.8.0-rc.1+heji.1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -47,7 +47,9 @@ android {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            signingConfig System.getenv("KEYSTORE_PATH") ? signingConfigs.release : signingConfigs.debug
+            // [heji 安全补丁] release 只用自有 keystore 签名，不再回退 debug 签名
+            //（debug 签名包可被任何人同签名覆盖安装）；缺环境变量时在下方 taskGraph 检查中直接失败。
+            signingConfig signingConfigs.release
         }
     }
 
@@ -74,6 +76,20 @@ dependencies {
         }
         implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22') {
             because('kotlin-stdlib 1.8+ merged jdk7/jdk8, align old transitive pins')
+        }
+    }
+}
+
+// [heji 安全补丁] 打 release 包前强制校验签名环境变量（不影响 debug 构建与单元测试）。
+gradle.taskGraph.whenReady { graph ->
+    def wantsReleasePackage = graph.allTasks.any { t ->
+        t.name in ['assembleRelease', 'bundleRelease', 'packageRelease', 'signReleaseBundle']
+    }
+    if (wantsReleasePackage) {
+        def keyPath = System.getenv("KEYSTORE_PATH")
+        if (keyPath == null || keyPath.isEmpty() || !file(keyPath).exists()
+                || !System.getenv("KEYSTORE_PASSWORD") || !System.getenv("KEY_PASSWORD")) {
+            throw new GradleException("[heji] release 构建需要 KEYSTORE_PATH（存在的文件）/KEYSTORE_PASSWORD/KEY_ALIAS/KEY_PASSWORD 环境变量，已拒绝回退 debug 签名。")
         }
     }
 }

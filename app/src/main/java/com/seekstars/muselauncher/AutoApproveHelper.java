@@ -35,9 +35,9 @@ public final class AutoApproveHelper {
     }
 
     public static String buildSyncScript(int level) {
-        int clamped = clampLevel(level);
-        if (clamped <= LEVEL_OFF) return buildStopScript();
-        return buildStartScript(clamped >= LEVEL_MULTI_ACCOUNT);
+        // [heji 安全补丁] 自动批准审批锁死关闭：任何等级都只下发停止脚本，
+        // 含互联自动配对等强制开启路径（它们最终都经 buildStartScript/buildSyncScript）。
+        return buildStopScript();
     }
 
     public static String buildSyncScript(boolean enabled) {
@@ -49,7 +49,8 @@ public final class AutoApproveHelper {
     }
 
     public static String buildStartScript(boolean allowBackground) {
-        return getCoreScript() + "\nwindow.__museAutoApprove.start(" + (allowBackground ? "true" : "false") + ");";
+        // [heji 安全补丁] 锁死关闭，见 buildSyncScript。
+        return buildStopScript();
     }
 
     private static String getCoreScript() {

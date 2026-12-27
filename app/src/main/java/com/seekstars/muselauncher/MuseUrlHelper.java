@@ -19,6 +19,17 @@ public final class MuseUrlHelper {
     }
 
     /**
+     * [heji 安全补丁] 账号 WebView 主框架允许加载的域名：muse.ai 本站，
+     * 以及登录流程可能跳转的 meta.ai（代码中既有的可信来源）。
+     * 其余 http/https 外链一律改走系统浏览器，不在带 JS 桥的 WebView 内打开。
+     */
+    public static boolean isAllowedMainFramePage(String url) {
+        String host = extractHttpHost(url);
+        return host != null && (isHostOrSubdomain(host, "muse.ai")
+                || isHostOrSubdomain(host, "meta.ai"));
+    }
+
+    /**
      * 是否已跳转到非 muse.ai 的外部网页（需要显示「返回 Muse」悬浮按钮）。
      * 空串、about:blank、非 http(s) 协议不视为外部网页。
      */

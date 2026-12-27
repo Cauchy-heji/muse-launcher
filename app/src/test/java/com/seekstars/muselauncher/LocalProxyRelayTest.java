@@ -30,6 +30,14 @@ public class LocalProxyRelayTest {
 
     private LocalProxyRelay relay;
 
+    // [heji 安全补丁] 本地代理口令头
+    private String localAuthHeader() {
+        String cred = LocalProxyRelay.LOCAL_AUTH_USER + ":" + relay.getLocalAuthToken();
+        return "Proxy-Authorization: Basic "
+                + Base64.getEncoder().encodeToString(cred.getBytes(StandardCharsets.UTF_8))
+                + "\r\n";
+    }
+
     @After
     public void tearDown() {
         if (relay != null) {
@@ -107,6 +115,7 @@ public class LocalProxyRelayTest {
                     OutputStream out = client.getOutputStream();
                     InputStream in = client.getInputStream();
                     out.write(("CONNECT muse.test:" + echoPort + " HTTP/1.1\r\n"
+                            + localAuthHeader()
                             + "Host: muse.test:" + echoPort + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
                     out.flush();
 
@@ -159,7 +168,7 @@ public class LocalProxyRelayTest {
             try (Socket client = new Socket("127.0.0.1", relay.getPort())) {
                 client.setSoTimeout(5000);
                 OutputStream out = client.getOutputStream();
-                out.write(("CONNECT 127.0.0.1:" + echoPort + " HTTP/1.1\r\n\r\n")
+                out.write(("CONNECT 127.0.0.1:" + echoPort + " HTTP/1.1\r\n" + localAuthHeader() + "\r\n")
                         .getBytes(StandardCharsets.US_ASCII));
                 out.flush();
                 String status = readLine(client.getInputStream());
@@ -217,7 +226,7 @@ public class LocalProxyRelayTest {
             try (Socket client = new Socket("127.0.0.1", relay.getPort())) {
                 client.setSoTimeout(5000);
                 OutputStream out = client.getOutputStream();
-                out.write(("CONNECT 127.0.0.1:" + echoPort + " HTTP/1.1\r\n\r\n")
+                out.write(("CONNECT 127.0.0.1:" + echoPort + " HTTP/1.1\r\n" + localAuthHeader() + "\r\n")
                         .getBytes(StandardCharsets.US_ASCII));
                 out.flush();
                 String status = readLine(client.getInputStream());
@@ -257,7 +266,7 @@ public class LocalProxyRelayTest {
             try (Socket client = new Socket("127.0.0.1", relay.getPort())) {
                 client.setSoTimeout(3000);
                 OutputStream out = client.getOutputStream();
-                out.write(("CONNECT 127.0.0.1:" + port + " HTTP/1.1\r\n\r\n")
+                out.write(("CONNECT 127.0.0.1:" + port + " HTTP/1.1\r\n" + localAuthHeader() + "\r\n")
                         .getBytes(StandardCharsets.US_ASCII));
                 out.flush();
                 String status = readLine(client.getInputStream());
@@ -441,7 +450,7 @@ public class LocalProxyRelayTest {
 
             try (Socket client = new Socket("127.0.0.1", relay.getPort())) {
                 client.setSoTimeout(5000);
-                client.getOutputStream().write("CONNECT muse.ai:443 HTTP/1.1\r\nHost: muse.ai:443\r\n\r\n"
+                client.getOutputStream().write(("CONNECT muse.ai:443 HTTP/1.1\r\n" + localAuthHeader() + "Host: muse.ai:443\r\n\r\n")
                         .getBytes(StandardCharsets.US_ASCII));
                 client.getOutputStream().flush();
                 String resp = readLine(client.getInputStream());

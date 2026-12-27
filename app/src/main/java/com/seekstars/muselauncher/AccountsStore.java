@@ -385,15 +385,13 @@ public class AccountsStore {
 
     /** 自动审批助手等级（0=关闭，1=仅当前页，2=多账号同步，3=全后台保活；默认 0） */
     public int getAutoApproveLevel() {
-        long stored = prefs.getLong(KEY_AUTO_APPROVE_LEVEL, -1L);
-        if (stored >= 0L) return AutoApproveHelper.clampLevel((int) stored);
-        return prefs.getBoolean(KEY_AUTO_APPROVE, false)
-                ? AutoApproveHelper.LEVEL_FOREGROUND
-                : AutoApproveHelper.LEVEL_OFF;
+        // [heji 安全补丁] 自动批准审批锁死关闭，忽略历史存储值。
+        return AutoApproveHelper.LEVEL_OFF;
     }
 
     public void setAutoApproveLevel(int level) {
-        int clamped = AutoApproveHelper.clampLevel(level);
+        // [heji 安全补丁] 锁死关闭：写入一律归零。
+        int clamped = AutoApproveHelper.LEVEL_OFF;
         prefs.putLong(KEY_AUTO_APPROVE_LEVEL, clamped);
         prefs.putBoolean(KEY_AUTO_APPROVE, clamped > AutoApproveHelper.LEVEL_OFF);
     }

@@ -18,29 +18,13 @@ public class AutoApproveHelperTest {
         assertTrue(stop.contains("window.__museAutoApprove.stop()"));
         assertFalse(stop.contains("window.__museAutoApprove.start("));
 
-        assertTrue(fg.contains("window.__museAutoApprove.start(false);"));
-        assertTrue(multi.contains("window.__museAutoApprove.start(true);"));
-        assertTrue(bg.contains("window.__museAutoApprove.start(true);"));
-        assertTrue(fg.contains("document.visibilityState === 'hidden'"));
-        assertTrue(fg.contains("stateOf(surface)"));
-        assertTrue(fg.contains("fallbackFirstSeen.get(surface)"));
-        assertTrue(fg.contains("scanStyleCache"));
-        assertTrue(fg.contains("onMutations"));
-        assertTrue(fg.contains("RE_APPROVAL_ARIA"));
-        assertTrue(fg.contains("RE_RECORD_ARIA"));
-        assertTrue(fg.contains("2.7-launcher"));
-        assertTrue(fg.contains("RPC_TRANSPORT_WAKE_MS"));
-        assertTrue(fg.contains("ensureLiveConnection"));
-        assertTrue(fg.contains("pollRpcPeerApprovals"));
-        assertTrue(fg.contains("pending_approvals"));
-        assertTrue(fg.contains("allow_always"));
-        assertTrue(fg.contains("allow_once"));
-        assertTrue(fg.contains("receive\\s+files?\\s+(?:from|sent\\s+by)\\s+a\\s+contact"));
-        assertTrue(fg.contains("outgoing_media"));
-        assertTrue(fg.contains("'接受'"));
-        assertTrue(fg.contains("'接收'"));
-        assertFalse(fg.contains("new Worker"));
-        assertFalse(fg.contains("innerText"));
+        // [heji 安全补丁] 自动批准锁死关闭：所有等级都只下发停止脚本。
+        for (String script : new String[]{fg, multi, bg,
+                AutoApproveHelper.buildStartScript(true),
+                AutoApproveHelper.buildStartScript(false)}) {
+            assertTrue(script.contains("window.__museAutoApprove.stop()"));
+            assertFalse(script.contains("window.__museAutoApprove.start("));
+        }
 
         assertEquals(AutoApproveHelper.LEVEL_OFF, AutoApproveHelper.clampLevel(-3));
         assertEquals(AutoApproveHelper.LEVEL_FULL_BACKGROUND, AutoApproveHelper.clampLevel(99));

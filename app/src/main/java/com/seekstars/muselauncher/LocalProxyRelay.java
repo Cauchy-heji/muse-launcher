@@ -14,6 +14,8 @@ import java.net.Socket;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
@@ -230,6 +232,39 @@ public final class LocalProxyRelay {
 
     private volatile ServerSocket serverSocket;
     private volatile boolean running;
+    // [heji 安全补丁] 本地代理随机口令：每次 start() 重新生成，客户端须带
+    // Proxy-Authorization: Basic muse:<token>，防止本机其他应用借用代理出口。
+    private volatile String localAuthToken = "";
+
+    private static String generateLocalAuthToken() {
+        byte[] buf = new byte[24];
+        new SecureRandom().nextBytes(buf);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(buf);
+    }
+
+    /** 供 WebView 407 应答使用：本地代理用户名（口令见 getLocalAuthToken）。 */
+    public static final String LOCAL_AUTH_USER = "muse";
+
+    public String getLocalAuthToken() {
+        return localAuthToken;
+    }
+
+    private boolean isLocalAuthValid(List<String> headers) {
+        String token = localAuthToken;
+        if (token == null || token.isEmpty()) return false;
+        String expected = "Basic " + encodeBasicAuth(LOCAL_AUTH_USER, token);
+        for (String h : headers) {
+            int colon = h.indexOf(':');
+            if (colon <= 0) continue;
+            if (!"proxy-authorization".equalsIgnoreCase(h.substring(0, colon).trim())) continue;
+            String value = h.substring(colon + 1).trim();
+            if (MessageDigest.isEqual(expected.getBytes(StandardCharsets.US_ASCII),
+                    value.getBytes(StandardCharsets.US_ASCII))) {
+                return true;
+            }
+        }
+        return false;
+    }
     private ExecutorService executor;
 
     public synchronized boolean start() {
@@ -241,6 +276,7 @@ public final class LocalProxyRelay {
             ss.setReuseAddress(true);
             ss.bind(new InetSocketAddress("127.0.0.1", 0), 64);
             this.serverSocket = ss;
+            this.localAuthToken = generateLocalAuthToken();
             this.running = true;
             this.executor = Executors.newCachedThreadPool(r -> {
                 Thread t = new Thread(r, "MuseProxyRelay-" + THREAD_SEQ.getAndIncrement());
@@ -287,7 +323,13 @@ public final class LocalProxyRelay {
 
     public String getLocalProxyUrl() {
         int port = getPort();
-        return port > 0 ? ("http://127.0.0.1:" + port) : null;
+        if (port <= 0) return null;
+        String token = localAuthToken;
+        // 带口令的 URL：原生 HttpURLConnection 客户端会解析并发送 Proxy-Authorization；
+        // WebView 忽略 userinfo 时由 407 + onReceivedHttpAuthRequest 应答（见 MainActivity）。
+        return (token == null || token.isEmpty())
+                ? ("http://127.0.0.1:" + port)
+                : ("http://" + LOCAL_AUTH_USER + ":" + token + "@127.0.0.1:" + port);
     }
 
     public UpstreamSpec getUpstream() {
@@ -363,6 +405,11 @@ public final class LocalProxyRelay {
             String[] parts = req.startLine.split(" ");
             if (parts.length < 2) {
                 writeHttpError(clientOut, 400, "Bad Request");
+                return;
+            }
+            // [heji 安全补丁] 本地代理口令校验：无口令/口令错一律 407，不转发。
+            if (!isLocalAuthValid(req.headers)) {
+                writeProxyAuthRequired(clientOut);
                 return;
             }
             String method = parts[0].toUpperCase(Locale.ROOT);
@@ -442,7 +489,9 @@ public final class LocalProxyRelay {
                         continue;
                     }
                     if (lower.startsWith("proxy-authorization:")) {
-                        hasProxyAuth = true;
+                        // [heji 安全补丁] 本地口令不外发：剥离客户端的 Proxy-Authorization，
+                        // 上游凭据在下方按账号配置重新注入。
+                        continue;
                     }
                     sb.append(h).append("\r\n");
                 }
